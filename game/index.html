@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON DEFLECT</title>
+<style>
+  html, body { margin:0; padding:0; background:#05060f; height:100%; overflow:hidden; }
+  body { display:flex; align-items:center; justify-content:center; font-family: monospace; }
+  canvas { display:block; width:min(100vw, 75vh); height:auto; aspect-ratio: 3 / 4; background:#05060f; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="540" height="720"></canvas>
+<script>
+"use strict";
+// NEON DEFLECT - a neon physics brick-breaker built from one prompt.
+// Canvas 2D + Web Audio only. No external assets.
+// Demo mode: ?demo=1&seed=42 gives deterministic autoplay for recording.
+const W = 540, H = 720;
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+const SEED = parseInt(params.get("seed") || "42", 10) >>> 0;
+
+// Deterministic RNG (mulberry32) so demo runs are reproducible.
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rng = mulberry32(SEED);
+
+// --- Audio: tiny Web Audio synth, created on first user gesture (or demo) ---
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function beep(freq, dur, type, vol, slide) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || "square";
+  osc.frequency.setValueAtTime(freq, t);
+  if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
+  gain.gain.setValueAtTime(vol || 0.05, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t + dur);
+}
+const sfx = {
+  paddle: () => beep(220, 0.07, "square", 0.06, 120),
+  brick: (combo) => beep(340 + combo * 40, 0.09, "square", 0.07, 220),
+  wall: () => beep(160, 0.05, "triangle", 0.05),
+  lose: () => beep(320, 0.35, "sawtooth", 0.07, -240),
+  win: () => { beep(523, 0.12, "square", 0.07); setTimeout(() => beep(659, 0.12, "square", 0.07), 110); setTimeout(() => beep(784, 0.22, "square", 0.08), 220); },
+  launch: () => beep(440, 0.08, "square", 0.06, 160)
+};
+
+// --- Game state ---
+const COLORS = ["#00f0ff", "#ff2fd6", "#ffe600", "#39ff6a", "#ff7a18", "#8a5cff"];
+const ROWS = 6, COLS = 8;
+const BRICK_W = 58, BRICK_H = 22, BRICK_GAP = 6;
+const BRICK_X0 = (W - (COLS * BRICK_W + (COLS - 1) * BRICK_GAP)) / 2;
+const BRICK_Y0 = 84;
+let bricks = [];
+let particles = [];
+let ball, paddle, score, lives, combo, maxCombo, state, shake, hitstop, frame, startTime;
+
+function buildBricks() {
+  bricks = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      bricks.push({
+        x: BRICK_X0 + c * (BRICK_W + BRICK_GAP),
+        y: BRICK_Y0 + r * (BRICK_H + BRICK_GAP),
+        w: BRICK_W, h: BRICK_H,
+        color: COLORS[r % COLORS.length],
+        hp: r === 0 ? 2 : 1,
+        alive: true
+      });
+    }
+  }
+}
+function resetBall(onPaddle) {
+  ball = { x: W / 2, y: H - 90, vx: 0, vy: 0, r: 8, stuck: !!onPaddle, trail: [] };
+  if (!onPaddle) launchBall();
+}
+function launchBall() {
+  const angle = -Math.PI / 2 + (rng() - 0.5) * 0.7;
+  const speed = 6.2;
+  ball.vx = Math.cos(angle) * speed;
+  ball.vy = Math.sin(angle) * speed;
+  ball.stuck = false;
+  sfx.launch();
+}
+function resetGame() {
+  buildBricks();
+  particles = [];
+  paddle = { x: W / 2, w: 96, h: 14, y: H - 42, speed: 9 };
+  score = 0; lives = 3; combo = 0; maxCombo = 0;
+  shake = 0; hitstop = 0; frame = 0; startTime = performance.now();
+  state = DEMO ? "playing" : "title";
+  resetBall(true);
+  if (DEMO) { ensureAudio(); launchBall(); }
+}
+// --- Input ---
+let pointerX = null, keyLeft = false, keyRight = false;
+canvas.addEventListener("pointermove", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - rect.left) * (W / rect.width);
+});
+canvas.addEventListener("pointerdown", (e) => {
+  ensureAudio();
+  const rect = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - rect.left) * (W / rect.width);
+  activate();
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft" || e.key === "a") keyLeft = true;
+  if (e.key === "ArrowRight" || e.key === "d") keyRight = true;
+  if (e.key === " " || e.key === "Enter") { ensureAudio(); activate(); }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowLeft" || e.key === "a") keyLeft = false;
+  if (e.key === "ArrowRight" || e.key === "d") keyRight = false;
+});
+function activate() {
+  if (state === "title") { state = "playing"; if (ball.stuck) launchBall(); }
+  else if (state === "playing" && ball.stuck) launchBall();
+  else if (state === "over" || state === "win") resetGame(), state = "playing", launchBall();
+}
+
+// --- Effects ---
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, sp = 1 + rng() * 4.2;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1, life: 26 + rng() * 18, max: 44, color, size: 2 + rng() * 3 });
+  }
+}
+
+// --- Update ---
+function update() {
+  frame++;
+  if (shake > 0) shake *= 0.86;
+  if (hitstop > 0) { hitstop--; return; }
+  // Paddle control
+  if (DEMO && state === "playing") {
+    // Deterministic autoplay: track the ball with a slight seeded wobble.
+    const target = ball.x + Math.sin(frame * 0.05) * 10;
+    const dx = target - paddle.x;
+    paddle.x += Math.max(-8.4, Math.min(8.4, dx));
+  } else {
+    if (keyLeft) paddle.x -= paddle.speed;
+    if (keyRight) paddle.x += paddle.speed;
+    if (pointerX !== null) paddle.x += (pointerX - paddle.x) * 0.35;
+  }
+  paddle.x = Math.max(paddle.w / 2, Math.min(W - paddle.w / 2, paddle.x));
+  if (ball.stuck) { ball.x = paddle.x; ball.y = paddle.y - 14; }
+
+  if (state === "playing" && !ball.stuck) {
+    ball.trail.push({ x: ball.x, y: ball.y });
+    if (ball.trail.length > 12) ball.trail.shift();
+    ball.x += ball.vx; ball.y += ball.vy;
+    // Walls
+    if (ball.x < ball.r) { ball.x = ball.r; ball.vx *= -1; sfx.wall(); }
+    if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx *= -1; sfx.wall(); }
+    if (ball.y < ball.r) { ball.y = ball.r; ball.vy *= -1; sfx.wall(); }
+    // Bottom: lose a life
+    if (ball.y > H + 20) {
+      lives--; combo = 0; sfx.lose(); shake = 10;
+      if (lives <= 0) { state = "over"; }
+      else resetBall(true);
+    }
+    // Paddle bounce: angle depends on where the ball lands.
+    if (ball.vy > 0 && ball.y + ball.r >= paddle.y && ball.y + ball.r <= paddle.y + paddle.h + 8 &&
+        Math.abs(ball.x - paddle.x) <= paddle.w / 2 + ball.r) {
+      const rel = Math.max(-1, Math.min(1, (ball.x - paddle.x) / (paddle.w / 2)));
+      const speed = Math.min(9.5, Math.hypot(ball.vx, ball.vy) * 1.015);
+      const ang = -Math.PI / 2 + rel * 1.05;
+      ball.vx = Math.cos(ang) * speed; ball.vy = Math.sin(ang) * speed;
+      ball.y = paddle.y - ball.r - 1;
+      sfx.paddle();
+    }
+    // Bricks
+    for (const b of bricks) {
+      if (!b.alive) continue;
+      if (ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w && ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h) {
+        b.hp--;
+        if (b.hp <= 0) {
+          b.alive = false; combo++; maxCombo = Math.max(maxCombo, combo);
+          score += 100 * Math.min(combo, 8);
+          burst(b.x + b.w / 2, b.y + b.h / 2, b.color, 16);
+          hitstop = combo >= 3 ? 3 : 1; shake = Math.min(9, 2 + combo);
+          sfx.brick(combo);
+        } else { score += 25; burst(b.x + b.w / 2, b.y + b.h / 2, b.color, 6); sfx.brick(0); }
+        // Reflect on the smaller penetration axis.
+        const overlapX = Math.min(ball.x + ball.r - b.x, b.x + b.w - (ball.x - ball.r));
+        const overlapY = Math.min(ball.y + ball.r - b.y, b.y + b.h - (ball.y - ball.r));
+        if (overlapX < overlapY) ball.vx *= -1; else ball.vy *= -1;
+        break;
+      }
+    }
+    if (bricks.every((b) => !b.alive)) { state = "win"; score += lives * 250; sfx.win(); }
+  }
+  // Particles
+  particles = particles.filter((p) => p.life > 0);
+  for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life--; }
+}
+
+// --- Draw ---
+function glowRect(x, y, w, h, color) {
+  ctx.save();
+  ctx.shadowColor = color; ctx.shadowBlur = 16;
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  if (shake > 0.4) ctx.translate((rng() - 0.5) * shake, (rng() - 0.5) * shake);
+  // Background grid
+  ctx.fillStyle = "#05060f"; ctx.fillRect(-20, -20, W + 40, H + 40);
+  ctx.strokeStyle = "rgba(0,240,255,0.07)"; ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 45) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 45) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // HUD
+  ctx.fillStyle = "#e8fbff"; ctx.font = "bold 22px monospace"; ctx.textAlign = "left";
+  ctx.fillText("SCORE " + score, 16, 34);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ff2fd6";
+  ctx.fillText("♥".repeat(Math.max(0, lives)), W - 16, 34);
+  if (combo >= 2) {
+    ctx.textAlign = "center"; ctx.fillStyle = "#ffe600";
+    ctx.font = "bold " + (26 + Math.min(14, combo * 2)) + "px monospace";
+    ctx.fillText("COMBO x" + Math.min(combo, 8), W / 2, 66);
+  }
+  // Bricks
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    glowRect(b.x, b.y, b.w, b.h, b.hp === 2 ? "#ffffff" : b.color);
+    if (b.hp === 2) { ctx.fillStyle = "rgba(5,6,15,0.55)"; ctx.fillRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8); }
+  }
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color; ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+  // Ball trail + ball
+  ball.trail.forEach((t, i) => {
+    ctx.globalAlpha = i / ball.trail.length * 0.35;
+    ctx.fillStyle = "#00f0ff";
+    ctx.beginPath(); ctx.arc(t.x, t.y, ball.r * (i / ball.trail.length), 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+  ctx.save(); ctx.shadowColor = "#00f0ff"; ctx.shadowBlur = 18; ctx.fillStyle = "#eaffff";
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  // Paddle
+  glowRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h, "#00f0ff");
+  ctx.fillStyle = "#eaffff"; ctx.fillRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, 3);
+  ctx.restore();
+
+  // Screens
+  ctx.textAlign = "center";
+  if (state === "title") {
+    ctx.fillStyle = "rgba(5,6,15,0.72)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#00f0ff"; ctx.font = "bold 52px monospace";
+    ctx.fillText("NEON", W / 2, 268);
+    ctx.fillStyle = "#ff2fd6";
+    ctx.fillText("DEFLECT", W / 2, 330);
+    ctx.fillStyle = "#e8fbff"; ctx.font = "20px monospace";
+    ctx.fillText("Move: mouse / touch / ← →", W / 2, 396);
+    ctx.fillText("Break every brick. Chain combos.", W / 2, 428);
+    ctx.fillStyle = "#ffe600"; ctx.font = "bold 24px monospace";
+    ctx.fillText("CLICK OR PRESS SPACE", W / 2, 492);
+  } else if (state === "over" || state === "win") {
+    ctx.fillStyle = "rgba(5,6,15,0.78)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = state === "win" ? "#39ff6a" : "#ff2fd6"; ctx.font = "bold 46px monospace";
+    ctx.fillText(state === "win" ? "YOU WIN!" : "GAME OVER", W / 2, 300);
+    ctx.fillStyle = "#e8fbff"; ctx.font = "bold 26px monospace";
+    ctx.fillText("SCORE " + score, W / 2, 356);
+    ctx.font = "20px monospace";
+    ctx.fillText("MAX COMBO x" + Math.min(maxCombo, 8), W / 2, 392);
+    ctx.fillStyle = "#ffe600"; ctx.font = "bold 22px monospace";
+    ctx.fillText("CLICK TO PLAY AGAIN", W / 2, 462);
+  }
+}
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+resetGame();
+loop();
+// Expose a tiny hook for the recording script.
+window.__neon = { get state() { return state; }, get score() { return score; }, get frame() { return frame; } };
+</script>
+</body>
+</html>
