@@ -18,4 +18,6 @@ if (typeof parsed.url !== "string" || !/^https:\/\/(x|twitter)\.com\/[^/]+\/stat
 }
 
 mkdirSync(outputDir, { recursive: true });
-writeFileSync(join(outputDir, "POST.json"), raw);
+// Copy byte-for-byte apart from a guaranteed trailing newline, so two runs
+// over the same POST.json always produce identical output.
+writeFileSync(join(outputDir, "POST.json"), raw.endsWith("\n") ? raw : raw + "\n");
