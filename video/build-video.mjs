@@ -42,8 +42,8 @@ export const ONE_PROMPT =
   "position, combo multipliers, particles, hitstop and screen shake, lives, " +
   "win and game-over screens, and a deterministic demo mode (?demo=1&seed=42) " +
   "that plays itself. No external assets. Keep the ball fast: it launches at " +
-  "8.6 px per frame at 60fps, speeds up 3% on every paddle bounce, and caps " +
-  "at 12.5 px per frame. Controls: mouse, arrow keys, and touch - tap to " +
+  "11 px per frame at 60fps, speeds up 4% on every paddle bounce, and caps " +
+  "at 17 px per frame. Controls: mouse, arrow keys, and touch - tap to " +
   "start and launch, tap or drag to move the paddle.";
 
 // Code lines shown scrolling in the timelapse scene. They mirror what the
