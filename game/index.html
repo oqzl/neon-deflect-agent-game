@@ -150,8 +150,14 @@ function burst(x, y, color, n) {
 // --- Update ---
 // Time-based physics: s is elapsed time in 60fps frame units, so the ball
 // covers the same distance per real second at any display frame rate.
+let stuckTimer = 0;
 function update(s) {
   frame += s;
+  // Demo mode relaunches itself half a second after a miss.
+  if (DEMO && state === "playing" && ball.stuck) {
+    stuckTimer += s;
+    if (stuckTimer > 30) { stuckTimer = 0; launchBall(); }
+  } else stuckTimer = 0;
   if (shake > 0) shake *= Math.pow(0.86, s);
   if (hitstop > 0) { hitstop -= s; return; }
   // Paddle control
