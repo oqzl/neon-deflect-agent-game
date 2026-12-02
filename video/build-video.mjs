@@ -41,10 +41,10 @@ export const ONE_PROMPT =
   "and Web Audio. Glowing bricks, a paddle that deflects the ball by hit " +
   "position, combo multipliers, particles, hitstop and screen shake, lives, " +
   "win and game-over screens, and a deterministic demo mode (?demo=1&seed=42) " +
-  "that plays itself. No external assets. Keep the ball fast: it launches at " +
-  "11 px per frame at 60fps, speeds up 4% on every paddle bounce, and caps " +
-  "at 17 px per frame. Controls: mouse, arrow keys, and touch - tap to " +
-  "start and launch, tap or drag to move the paddle.";
+  "that plays itself. No external assets. Keep the ball fast: physics is " +
+  "time-based, it launches at 660 px per second, speeds up 4% on every " +
+  "paddle bounce, and caps at 1020 px per second. Controls: mouse, arrow " +
+  "keys, and touch - tap to start and launch, tap or drag to move the paddle.";
 
 // Code lines shown scrolling in the timelapse scene. They mirror what the
 // agent writes for the game: physics, bricks, particles, demo autoplay.

@@ -148,20 +148,22 @@ function burst(x, y, color, n) {
 }
 
 // --- Update ---
-function update() {
-  frame++;
-  if (shake > 0) shake *= 0.86;
-  if (hitstop > 0) { hitstop--; return; }
+// Time-based physics: s is elapsed time in 60fps frame units, so the ball
+// covers the same distance per real second at any display frame rate.
+function update(s) {
+  frame += s;
+  if (shake > 0) shake *= Math.pow(0.86, s);
+  if (hitstop > 0) { hitstop -= s; return; }
   // Paddle control
   if (DEMO && state === "playing") {
     // Deterministic autoplay: track the ball with a slight seeded wobble.
     const target = ball.x + Math.sin(frame * 0.05) * 10;
     const dx = target - paddle.x;
-    paddle.x += Math.max(-15, Math.min(15, dx));
+    paddle.x += Math.max(-15 * s, Math.min(15 * s, dx));
   } else {
-    if (keyLeft) paddle.x -= paddle.speed;
-    if (keyRight) paddle.x += paddle.speed;
-    if (pointerX !== null) paddle.x += (pointerX - paddle.x) * 0.35;
+    if (keyLeft) paddle.x -= paddle.speed * s;
+    if (keyRight) paddle.x += paddle.speed * s;
+    if (pointerX !== null) paddle.x += (pointerX - paddle.x) * (1 - Math.pow(0.65, s));
   }
   paddle.x = Math.max(paddle.w / 2, Math.min(W - paddle.w / 2, paddle.x));
   if (ball.stuck) { ball.x = paddle.x; ball.y = paddle.y - 14; }
@@ -169,7 +171,7 @@ function update() {
   if (state === "playing" && !ball.stuck) {
     ball.trail.push({ x: ball.x, y: ball.y });
     if (ball.trail.length > 12) ball.trail.shift();
-    ball.x += ball.vx; ball.y += ball.vy;
+    ball.x += ball.vx * s; ball.y += ball.vy * s;
     // Walls
     if (ball.x < ball.r) { ball.x = ball.r; ball.vx *= -1; sfx.wall(); }
     if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx *= -1; sfx.wall(); }
@@ -213,7 +215,7 @@ function update() {
   }
   // Particles
   particles = particles.filter((p) => p.life > 0);
-  for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life--; }
+  for (const p of particles) { p.x += p.vx * s; p.y += p.vy * s; p.vy += 0.12 * s; p.life -= s; }
 }
 
 // --- Draw ---
@@ -223,6 +225,14 @@ function glowRect(x, y, w, h, color) {
   ctx.fillStyle = color;
   ctx.fillRect(x, y, w, h);
   ctx.restore();
+}
+// Bricks glow without shadowBlur: shadow blur on 48 rects every frame is the
+// most expensive call in the game, so bricks fake it with a halo rect.
+function brickRect(x, y, w, h, color) {
+  ctx.globalAlpha = 0.32; ctx.fillStyle = color;
+  ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  ctx.globalAlpha = 1; ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
 }
 function draw() {
   ctx.clearRect(0, 0, W, H);
@@ -247,7 +257,7 @@ function draw() {
   // Bricks
   for (const b of bricks) {
     if (!b.alive) continue;
-    glowRect(b.x, b.y, b.w, b.h, b.hp === 2 ? "#ffffff" : b.color);
+    brickRect(b.x, b.y, b.w, b.h, b.hp === 2 ? "#ffffff" : b.color);
     if (b.hp === 2) { ctx.fillStyle = "rgba(5,6,15,0.55)"; ctx.fillRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8); }
   }
   // Particles
@@ -295,7 +305,14 @@ function draw() {
     ctx.fillText("CLICK TO PLAY AGAIN", W / 2, 462);
   }
 }
-function loop() { update(); draw(); requestAnimationFrame(loop); }
+let lastTs = 0;
+function loop(ts) {
+  const dt = Math.min(0.033, lastTs ? (ts - lastTs) / 1000 : 1 / 60);
+  lastTs = ts;
+  update(dt * 60);
+  draw();
+  requestAnimationFrame(loop);
+}
 resetGame();
 loop();
 // Expose a tiny hook for the recording script.
